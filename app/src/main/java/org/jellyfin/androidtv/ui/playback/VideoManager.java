@@ -269,26 +269,24 @@ public class VideoManager {
      */
     private ExoPlayer.Builder configureExoplayerBuilder(Context context) {
         ExoPlayer.Builder exoPlayerBuilder = new ExoPlayer.Builder(context);
-        
-        // Create audio delay processor
+
         mAudioDelayProcessor = new AudioDelayProcessor();
-        
-        // Create custom renderers factory that appends audio delay processor
-        // to the default processor chain (instead of replacing it)
+
+        // Inject the AudioDelayProcessor into the audio sink so users can nudge A/V sync.
+        // The processor MUST properly extend BaseAudioProcessor (returning AudioFormat.NOT_SET
+        // from onConfigure when inactive) — otherwise ExoPlayer's MediaCodecVideoRenderer loses
+        // its ability to drop frames after an HDMI/HDR/DV handshake surface blackout and audio
+        // stays permanently ahead of video.
         DefaultRenderersFactory defaultRendererFactory = new DefaultRenderersFactory(context) {
             @Override
             protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
-                    Context context,
+                    Context ctx,
                     boolean enableFloatOutput,
                     boolean enableAudioTrackPlaybackParams) {
-                return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(ctx)
                         .setEnableFloatOutput(enableFloatOutput)
                         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                        .setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[]{
-                                new androidx.media3.common.audio.SonicAudioProcessor(),
-                                new androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor(),
-                                mAudioDelayProcessor
-                        })
+                        .setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[]{mAudioDelayProcessor})
                         .build();
             }
         };
@@ -688,25 +686,23 @@ public class VideoManager {
     public void setAudioDelay(long delayMs) {
         Timber.d("Setting audio delay: %d ms", delayMs);
         mAudioDelayMs = delayMs;
-        
-        if (mAudioDelayProcessor != null) {
-            mAudioDelayProcessor.setDelayMs(delayMs);
-            
-            if (isInitialized()) {
-                long currentPosition = mExoPlayer.getCurrentPosition();
-                if (mExoPlayer.isPlaying()) {
-                    mExoPlayer.seekTo(currentPosition);
-                    Timber.d("Seeked to %d ms to apply audio delay change", currentPosition);
-                } else if (mExoPlayer.getPlaybackState() == Player.STATE_BUFFERING) {
-                    Timber.d("Player is buffering");
-                    mExoPlayer.seekTo(currentPosition);
-                    Timber.d("Seeked to %d ms to apply audio delay change", currentPosition);
-                } else {
-                    Timber.d("Player not playing, delay will apply on next playback");
-                }
-            }
-        } else {
+
+        if (mAudioDelayProcessor == null) {
             Timber.w("AudioDelayProcessor not initialized");
+            return;
+        }
+
+        mAudioDelayProcessor.setDelayMs(delayMs);
+
+        if (!isInitialized()) return;
+
+        // Force the audio pipeline to re-evaluate the processor's active state.
+        // A seek triggers a flush on the audio processors, which re-applies
+        // pendingDelayMs and recomputes isActive().
+        int state = mExoPlayer.getPlaybackState();
+        if (state == Player.STATE_READY || state == Player.STATE_BUFFERING) {
+            long currentPosition = mExoPlayer.getCurrentPosition();
+            mExoPlayer.seekTo(currentPosition);
         }
     }
 
